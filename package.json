@@ -1,0 +1,157 @@
+{
+  "name": "@paymos/sequelize",
+  "version": "1.0.0",
+  "description": "Zero-dependency Sequelize 6 persistence, atomic webhook deduplication, monotonic invoice state tracking, canonical HMAC-SHA256 request signing, and fail-closed secret redaction for Paymos.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Alex Volkov <alex@paymos.io>",
+  "maintainers": [
+    {
+      "name": "Paymos Labs",
+      "email": "support@paymos.io"
+    },
+    {
+      "name": "Alex Volkov",
+      "email": "alex@paymos.io"
+    }
+  ],
+  "homepage": "https://paymos.io/docs/server-sdks",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Paymos-labs/sequelize-paymos.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Paymos-labs/sequelize-paymos/issues"
+  },
+  "keywords": [
+    "sequelize",
+    "sequelize-v6",
+    "orm",
+    "paymos",
+    "crypto-payments",
+    "stablecoins",
+    "webhooks",
+    "idempotency",
+    "hmac-sha256",
+    "rfc9457",
+    "typescript",
+    "zero-dependency"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./models": {
+      "import": {
+        "types": "./dist/esm/models.d.ts",
+        "default": "./dist/esm/models.js"
+      },
+      "require": {
+        "types": "./dist/cjs/models.d.ts",
+        "default": "./dist/cjs/models.js"
+      }
+    },
+    "./dedup-store": {
+      "import": {
+        "types": "./dist/esm/dedup-store.d.ts",
+        "default": "./dist/esm/dedup-store.js"
+      },
+      "require": {
+        "types": "./dist/cjs/dedup-store.d.ts",
+        "default": "./dist/cjs/dedup-store.js"
+      }
+    },
+    "./webhook": {
+      "import": {
+        "types": "./dist/esm/webhook.d.ts",
+        "default": "./dist/esm/webhook.js"
+      },
+      "require": {
+        "types": "./dist/cjs/webhook.d.ts",
+        "default": "./dist/cjs/webhook.js"
+      }
+    },
+    "./signing": {
+      "import": {
+        "types": "./dist/esm/signing.d.ts",
+        "default": "./dist/esm/signing.js"
+      },
+      "require": {
+        "types": "./dist/cjs/signing.d.ts",
+        "default": "./dist/cjs/signing.js"
+      }
+    },
+    "./url": {
+      "import": {
+        "types": "./dist/esm/url.d.ts",
+        "default": "./dist/esm/url.js"
+      },
+      "require": {
+        "types": "./dist/cjs/url.d.ts",
+        "default": "./dist/cjs/url.js"
+      }
+    },
+    "./catalog": {
+      "import": {
+        "types": "./dist/esm/catalog.d.ts",
+        "default": "./dist/esm/catalog.js"
+      },
+      "require": {
+        "types": "./dist/cjs/catalog.d.ts",
+        "default": "./dist/cjs/catalog.js"
+      }
+    },
+    "./redactor": {
+      "import": {
+        "types": "./dist/esm/redactor.d.ts",
+        "default": "./dist/esm/redactor.js"
+      },
+      "require": {
+        "types": "./dist/cjs/redactor.d.ts",
+        "default": "./dist/cjs/redactor.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "prepack": "npm run typecheck && npm run build && npm test"
+  },
+  "peerDependencies": {
+    "sequelize": "^6.37.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "sequelize": "^6.37.7",
+    "sqlite3": "^5.1.7",
+    "typescript": "^5.7.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
