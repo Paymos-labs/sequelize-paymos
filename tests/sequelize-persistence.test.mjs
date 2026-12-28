@@ -7,11 +7,13 @@ import {
   computeWebhookPayloadSha256,
   generateOwnerToken,
   initPaymosModels,
+  PAYMOS_WEBHOOK_SIGNATURE_HEADER,
   PaymosInvoiceRecord,
   PaymosPaymentChannelRecord,
   PaymosWebhookEventRecord,
   SequelizePaymosWebhookStore,
   verifyPaymosWebhook,
+  verifyWebhookHttpRequest,
 } from "../dist/esm/index.js";
 
 async function createSqliteHarness(options = {}) {
@@ -332,6 +334,7 @@ test("SequelizePaymosWebhookStore: monotonic invoice projection and end-to-end v
       data: {
         invoice_id: "inv_seq_1",
         status: "paid",
+        is_test: true,
       },
     });
     await assert.rejects(
@@ -362,7 +365,7 @@ test("SequelizePaymosWebhookStore: monotonic invoice projection and end-to-end v
         event_type: staleType,
         version: 1,
         occurred_at: 1700000005,
-        data: { invoice_id: "inv_seq_1", status: staleStatus },
+        data: { invoice_id: "inv_seq_1", status: staleStatus, is_test: true },
       });
       const proj = await store.applyWebhookEvent(stale.verified.event);
       assert.equal(proj.action, "ignored_regression");
@@ -385,6 +388,7 @@ test("SequelizePaymosWebhookStore: monotonic invoice projection and end-to-end v
       data: {
         invoice_id: "inv_late_1",
         status: "expired",
+        is_test: false,
         order: { external_id: "order-late-1", amount: "25.00", currency: "USDT" },
       },
     });
@@ -395,7 +399,7 @@ test("SequelizePaymosWebhookStore: monotonic invoice projection and end-to-end v
       event_type: "invoice.paid_late",
       version: 1,
       occurred_at: 1700000200,
-      data: { invoice_id: "inv_late_1", status: "expired" },
+      data: { invoice_id: "inv_late_1", status: "expired", is_test: false },
     });
     const lateRes = await store.applyWebhookEvent(late.verified.event);
     assert.equal(lateRes.action, "marked_paid_late");
@@ -594,7 +598,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
       event_type: "invoice.paid",
       version: 1,
       occurred_at: 1700000000,
-      data: { invoice_id: "inv_crit2_1", status: "paid" },
+      data: { invoice_id: "inv_crit2_1", status: "paid", is_test: true },
     });
     let rollbackCalledOnLost = false;
     const origRollback = store.rollbackClaim.bind(store);
@@ -626,7 +630,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
       event_type: "invoice.paid",
       version: 1,
       occurred_at: 1700000000,
-      data: { invoice_id: "inv_crit2_2", status: "paid" },
+      data: { invoice_id: "inv_crit2_2", status: "paid", is_test: true },
     });
     store.rollbackClaim = async () => {
       throw new Error("secondary_db_disconnect_during_rollback");
@@ -777,7 +781,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
           known_event_type: true,
           version: 1,
           occurred_at: 1700000010,
-          data: { invoice_id: "inv_h9_1", status: "confirming" },
+          data: { invoice_id: "inv_h9_1", status: "confirming", is_test: true },
         }),
       /conflicting data\.status/,
     );
@@ -793,6 +797,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
           occurred_at: 1700000010,
           data: {
             invoice_id: "inv_h9_mix_fail",
+            is_test: true,
             order: { external_id: "ord-mix-1", amount: "100.00" },
             payment: { currency: "USDT" },
           },
@@ -808,6 +813,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
       occurred_at: 1700000010,
       data: {
         invoice_id: "inv_h9_pair_pay",
+        is_test: true,
         order: { external_id: "ord-pair-1", amount: "100.00" },
         payment: { expected: "99.50", currency: "USDT" },
       },
@@ -826,7 +832,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
             known_event_type: true,
             version: 1,
             occurred_at: badTs,
-            data: { invoice_id: "inv_h9_1", status: "paid" },
+            data: { invoice_id: "inv_h9_1", status: "paid", is_test: true },
           }),
         RangeError,
       );
@@ -862,6 +868,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
       data: {
         invoice_id: "inv_r2_null_1",
         status: null,
+        is_test: false,
         amount: null,
         currency: null,
         order: { external_id: "ord-r2-null-1", amount: null, currency: null },
@@ -882,6 +889,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
       data: {
         invoice_id: "inv_r2_null_1",
         status: null,
+        is_test: false,
         amount: null,
         currency: null,
         order: { amount: null, currency: null },
@@ -899,7 +907,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
       known_event_type: true,
       version: 1,
       occurred_at: 1700000040,
-      data: { invoice_id: "inv_r2_null_1", status: null },
+      data: { invoice_id: "inv_r2_null_1", status: null, is_test: false },
     });
     assert.equal(nullPaidLate.action, "marked_paid_late");
     assert.equal(nullPaidLate.currentStatus, "paid");
@@ -915,6 +923,7 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
           occurred_at: 1700000050,
           data: {
             invoice_id: "inv_r2_half_null",
+            is_test: false,
             order: { external_id: "ord-r2-half", amount: "100.00", currency: null },
             payment: { expected: null, currency: "USDT" },
           },
@@ -930,11 +939,215 @@ test("Round-1 Audit Regressions (CRIT-2, HIGH-1, HIGH-8, HIGH-9, MED-4, LOW-2, L
             known_event_type: true,
             version: 1,
             occurred_at: 1700000060,
-            data: { invoice_id: "inv_r2_null_1", status: badStatus },
+            data: { invoice_id: "inv_r2_null_1", status: badStatus, is_test: false },
           }),
         RangeError,
       );
     }
+  } finally {
+    await sequelize.close();
+  }
+});
+
+test("Environment isolation: strict boolean is_test and expectedEnvironment fail-closed in webhook verifier and Sequelize store", async () => {
+  const secret = "whsec_env_isolation_seq";
+  const now = 1700000000;
+  const signRaw = (payload) => {
+    const rawBody = JSON.stringify(payload);
+    const sig = buildPaymosWebhookSignatureHeader({ secret, timestamp: now, rawBody });
+    return { rawBody, sig };
+  };
+
+  // 1. verifyPaymosWebhook & verifyWebhookHttpRequest with expectedEnvironment: 'live' reject sandbox invoice.paid
+  const sandboxPaid = signRaw({
+    event_id: "evt_sbx_in_live",
+    event_type: "invoice.paid",
+    version: 1,
+    occurred_at: now,
+    data: {
+      invoice_id: "inv_sbx_live_1",
+      status: "paid",
+      is_test: true,
+      order: { external_id: "ord-sbx-1", amount: "50.00", currency: "USDT" },
+    },
+  });
+  const directMismatch = verifyPaymosWebhook({
+    secret,
+    signatureHeader: sandboxPaid.sig,
+    rawBody: sandboxPaid.rawBody,
+    nowSeconds: now,
+    strictEventType: true,
+    expectedEnvironment: "live",
+  });
+  assert.equal(directMismatch.ok, false);
+  assert.equal(directMismatch.stage, "payload");
+  assert.equal(directMismatch.reason, "environment_mismatch");
+
+  const httpMismatch = verifyWebhookHttpRequest({
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      [PAYMOS_WEBHOOK_SIGNATURE_HEADER]: sandboxPaid.sig,
+    },
+    rawBody: sandboxPaid.rawBody,
+    secret,
+    nowSeconds: now,
+    strictEventType: true,
+    expectedEnvironment: "live",
+  });
+  assert.equal(httpMismatch.ok, false);
+  assert.equal(httpMismatch.response.status, 403);
+  assert.equal(httpMismatch.response.problem.code, "environment_mismatch");
+
+  // 2. Missing, null, string, or numeric is_test fails closed with 400 invalid_is_test
+  for (const [label, extra] of [
+    ["missing", {}],
+    ["null", { is_test: null }],
+    ["string_false", { is_test: "false" }],
+    ["string_true", { is_test: "true" }],
+    ["num_zero", { is_test: 0 }],
+    ["num_one", { is_test: 1 }],
+  ]) {
+    const bad = signRaw({
+      event_id: `evt_bad_istest_${label}`,
+      event_type: "invoice.paid",
+      version: 1,
+      occurred_at: now,
+      data: {
+        invoice_id: "inv_bad_flag_1",
+        status: "paid",
+        order: { external_id: "ord-bad-1", amount: "10.00", currency: "USDT" },
+        ...extra,
+      },
+    });
+    const res = verifyWebhookHttpRequest({
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [PAYMOS_WEBHOOK_SIGNATURE_HEADER]: bad.sig,
+      },
+      rawBody: bad.rawBody,
+      secret,
+      nowSeconds: now,
+      strictEventType: true,
+      expectedEnvironment: "live",
+    });
+    assert.equal(res.ok, false, `Expected failure for ${label}`);
+    assert.equal(res.response.status, 400, `Expected 400 for ${label}`);
+    assert.equal(res.response.problem.code, "invalid_is_test", `Expected invalid_is_test for ${label}`);
+  }
+
+  // 3. Valid live invoice.paid (is_test: false) passes verifyWebhookHttpRequest with expectedEnvironment: 'live'
+  const livePaid = signRaw({
+    event_id: "evt_live_ok_1",
+    event_type: "invoice.paid",
+    version: 1,
+    occurred_at: now,
+    data: {
+      invoice_id: "inv_live_ok_1",
+      status: "paid",
+      is_test: false,
+      order: { external_id: "ord-live-ok-1", amount: "50.00", currency: "USDT" },
+    },
+  });
+  const httpOk = verifyWebhookHttpRequest({
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      [PAYMOS_WEBHOOK_SIGNATURE_HEADER]: livePaid.sig,
+    },
+    rawBody: livePaid.rawBody,
+    secret,
+    nowSeconds: now,
+    strictEventType: true,
+    expectedEnvironment: "live",
+  });
+  assert.equal(httpOk.ok, true);
+
+  // 4. SequelizePaymosWebhookStore enforces strict boolean is_test (no ?? false fallback) and expectedEnvironment: 'live'
+  const { sequelize, models } = await createSqliteHarness();
+  try {
+    assert.throws(
+      () => new SequelizePaymosWebhookStore(sequelize, models, { expectedEnvironment: "production" }),
+      RangeError,
+    );
+
+    const liveStore = new SequelizePaymosWebhookStore(sequelize, models, {
+      expectedEnvironment: "live",
+    });
+    const unpinnedStore = new SequelizePaymosWebhookStore(sequelize, models);
+
+    // Missing or non-boolean is_test MUST fail closed even on an unpinned store (no silent is_test: false!)
+    for (const badIsTest of [undefined, null, "false", 0, 1]) {
+      const badData =
+        badIsTest === undefined
+          ? {
+              invoice_id: "inv_no_istest_1",
+              status: "paid",
+              order: { external_id: "ord-no-istest-1", amount: "10.00", currency: "USDT" },
+            }
+          : {
+              invoice_id: "inv_no_istest_1",
+              status: "paid",
+              is_test: badIsTest,
+              order: { external_id: "ord-no-istest-1", amount: "10.00", currency: "USDT" },
+            };
+      await assert.rejects(
+        () =>
+          unpinnedStore.applyWebhookEvent({
+            event_id: "evt_no_istest_1",
+            event_type: "invoice.paid",
+            known_event_type: true,
+            version: 1,
+            occurred_at: now,
+            data: badData,
+          }),
+        RangeError,
+      );
+    }
+    assert.equal(await models.PaymosInvoiceRecord.findByPk("inv_no_istest_1"), null);
+
+    // Live store rejects sandbox invoice.paid in both applyWebhookEvent and processVerifiedWebhook
+    const sandboxEventObj = JSON.parse(sandboxPaid.rawBody);
+    await assert.rejects(
+      () => liveStore.applyWebhookEvent({ ...sandboxEventObj, known_event_type: true }),
+      /environment mismatch/i,
+    );
+    let handlerInvoked = false;
+    await assert.rejects(
+      () =>
+        liveStore.processVerifiedWebhook(
+          { ...sandboxEventObj, known_event_type: true },
+          sandboxPaid.rawBody,
+          async () => {
+            handlerInvoked = true;
+          },
+        ),
+      /environment mismatch/i,
+    );
+    assert.equal(handlerInvoked, false);
+    assert.equal(await models.PaymosInvoiceRecord.findByPk("inv_sbx_live_1"), null);
+    assert.equal(await models.PaymosWebhookEventRecord.findByPk("evt_sbx_in_live"), null);
+
+    // payment_channel.* missing is_test also fails closed
+    await assert.rejects(
+      () =>
+        unpinnedStore.applyWebhookEvent({
+          event_id: "evt_pch_no_istest",
+          event_type: "payment_channel.deposit.confirmed",
+          known_event_type: true,
+          version: 1,
+          occurred_at: now,
+          data: { id: "pcd_1", status: "confirmed" },
+        }),
+      RangeError,
+    );
+
+    // Live store accepts genuine live invoice.paid (is_test: false) and persists is_test === false
+    const appliedLive = await liveStore.applyWebhookEvent(httpOk.event);
+    assert.equal(appliedLive.action, "created");
+    assert.equal(appliedLive.currentStatus, "paid");
+    assert.equal(Boolean(appliedLive.invoice.is_test), false);
   } finally {
     await sequelize.close();
   }

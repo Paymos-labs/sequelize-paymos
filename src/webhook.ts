@@ -100,8 +100,11 @@ export interface VerifyPaymosWebhookSignatureInput {
   readonly maxBodyBytes?: number | undefined;
 }
 
+export type PaymosWebhookEnvironment = "live" | "sandbox";
+
 export interface VerifyPaymosWebhookInput extends VerifyPaymosWebhookSignatureInput {
   readonly strictEventType?: boolean | undefined;
+  readonly expectedEnvironment?: PaymosWebhookEnvironment | undefined;
 }
 
 export interface VerifyWebhookHttpRequestInput {
@@ -114,6 +117,7 @@ export interface VerifyWebhookHttpRequestInput {
   readonly toleranceSeconds?: number | undefined;
   readonly maxBodyBytes?: number | undefined;
   readonly strictEventType?: boolean | undefined;
+  readonly expectedEnvironment?: PaymosWebhookEnvironment | undefined;
   readonly instance?: string | undefined;
 }
 
@@ -1807,6 +1811,50 @@ export function verifyPaymosWebhook<TData = Record<string, unknown>>(
     });
   }
 
+  if (
+    input.expectedEnvironment !== undefined &&
+    input.expectedEnvironment !== "live" &&
+    input.expectedEnvironment !== "sandbox"
+  ) {
+    return Object.freeze({
+      ok: false,
+      stage: "payload",
+      reason: "invalid_environment",
+      message: 'expectedEnvironment must be either "live" or "sandbox".',
+    });
+  }
+
+  const dataObj = parsed.event.data as Record<string, unknown>;
+  const hasIsTest = Object.prototype.hasOwnProperty.call(dataObj, "is_test");
+  if (hasIsTest && typeof dataObj.is_test !== "boolean") {
+    return Object.freeze({
+      ok: false,
+      stage: "payload",
+      reason: "invalid_is_test",
+      message: "Webhook payload data.is_test must be a strict boolean.",
+    });
+  }
+
+  if (input.expectedEnvironment !== undefined) {
+    if (!hasIsTest || typeof dataObj.is_test !== "boolean") {
+      return Object.freeze({
+        ok: false,
+        stage: "payload",
+        reason: "invalid_is_test",
+        message: "Webhook payload must include a strict boolean data.is_test field.",
+      });
+    }
+    const expectedIsTest = input.expectedEnvironment === "sandbox";
+    if (dataObj.is_test !== expectedIsTest) {
+      return Object.freeze({
+        ok: false,
+        stage: "payload",
+        reason: "environment_mismatch",
+        message: `Webhook payload environment mismatch: expected ${input.expectedEnvironment} (is_test=${String(expectedIsTest)}), received is_test=${String(dataObj.is_test)}.`,
+      });
+    }
+  }
+
   return Object.freeze({
     ok: true,
     verification,
@@ -2002,10 +2050,24 @@ export function verifyWebhookHttpRequest<TData = Record<string, unknown>>(
     toleranceSeconds: input.toleranceSeconds,
     maxBodyBytes: input.maxBodyBytes,
     strictEventType: input.strictEventType,
+    expectedEnvironment: input.expectedEnvironment,
   });
 
   if (verified.ok) {
     return verified;
+  }
+
+  if (verified.reason === "environment_mismatch") {
+    return Object.freeze({
+      ok: false,
+      response: buildProblemDetailsHttpResponse({
+        status: 403,
+        code: "environment_mismatch",
+        title: "Forbidden",
+        detail: verified.message,
+        instance: input.instance,
+      }),
+    });
   }
 
   if (verified.reason === "payload_too_large") {

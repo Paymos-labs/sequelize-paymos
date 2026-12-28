@@ -26,7 +26,11 @@ import type {
   WebhookEventRecordStatus,
 } from "./models.js";
 import { assertCheckoutUrl, validateDecimalAmount, validateExternalId, validateInvoiceId, validateProjectId } from "./url.js";
-import { computeWebhookPayloadSha256, type PaymosWebhookEvent } from "./webhook.js";
+import {
+  computeWebhookPayloadSha256,
+  type PaymosWebhookEnvironment,
+  type PaymosWebhookEvent,
+} from "./webhook.js";
 
 const EVENT_ID_RE = /^[\x21-\x7e]{1,128}$/;
 const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
@@ -43,6 +47,8 @@ export interface SequelizePaymosWebhookStoreOptions {
   readonly claimTtlSeconds?: number | undefined;
   /** In-flight processing claim timeout before safe reclaim (`5..86400`, default `300`). */
   readonly processingTimeoutSeconds?: number | undefined;
+  /** Optional expected Paymos environment (`"live"` or `"sandbox"`). Rejects mismatched `is_test` fail-closed. */
+  readonly expectedEnvironment?: PaymosWebhookEnvironment | undefined;
   /** Optional deterministic clock for tests. Defaults to `() => new Date()`. */
   readonly clock?: (() => Date) | undefined;
 }
@@ -189,7 +195,7 @@ function extractInvoiceFieldsFromEvent(
   readonly currency: PaymosCurrency | undefined;
   readonly projectId: string | null | undefined;
   readonly paymentUrl: string | null | undefined;
-  readonly isTest: boolean | undefined;
+  readonly isTest: boolean;
 } {
   const data = asPlainObject(event.data) ?? {};
   const orderObj = asPlainObject(data.order);
@@ -287,10 +293,22 @@ function extractInvoiceFieldsFromEvent(
         ? null
         : assertCheckoutUrl(rawPaymentUrl, invoiceId).url;
 
-  const isTest =
-    typeof data.is_test === "boolean"
-      ? data.is_test
-      : defaults?.is_test;
+  if (typeof data.is_test !== "boolean") {
+    throw new RangeError(
+      `Webhook event "${event.event_type}" must include a strict boolean data.is_test field.`,
+    );
+  }
+  if (defaults?.is_test !== undefined) {
+    if (typeof defaults.is_test !== "boolean") {
+      throw new RangeError("InvoiceProjectionDefaults.is_test must be a strict boolean.");
+    }
+    if (defaults.is_test !== data.is_test) {
+      throw new RangeError(
+        `Webhook invoice environment mismatch: defaults.is_test=${String(defaults.is_test)}, event is_test=${String(data.is_test)}.`,
+      );
+    }
+  }
+  const isTest: boolean = data.is_test;
 
   return {
     invoiceId,
@@ -322,6 +340,7 @@ export class SequelizePaymosWebhookStore {
   private readonly models: PaymosModels;
   private readonly claimTtlSeconds: number;
   private readonly processingTimeoutSeconds: number;
+  private readonly expectedEnvironment: PaymosWebhookEnvironment | undefined;
   private readonly clock: () => Date;
   private readonly isSqlite: boolean;
   private sqliteTxTail: Promise<void> = Promise.resolve();
@@ -359,13 +378,53 @@ export class SequelizePaymosWebhookStore {
       throw new RangeError("processingTimeoutSeconds must be an integer between 5 and 86400.");
     }
 
+    if (
+      options.expectedEnvironment !== undefined &&
+      options.expectedEnvironment !== "live" &&
+      options.expectedEnvironment !== "sandbox"
+    ) {
+      throw new RangeError('expectedEnvironment must be either "live" or "sandbox".');
+    }
+
     this.sequelize = sequelize;
     this.models = models;
     this.claimTtlSeconds = claimTtl;
     this.processingTimeoutSeconds = procTimeout;
+    this.expectedEnvironment = options.expectedEnvironment;
     this.clock = options.clock ?? (() => new Date());
     this.isSqlite =
       typeof sequelize.getDialect === "function" && sequelize.getDialect() === "sqlite";
+  }
+
+  private assertEventEnvironment(
+    event: PaymosWebhookEvent<Record<string, unknown>>,
+    requireStrictIsTest: boolean,
+  ): void {
+    const rawData = asPlainObject(event.data);
+    if (
+      rawData !== null &&
+      Object.prototype.hasOwnProperty.call(rawData, "is_test") &&
+      typeof rawData.is_test !== "boolean"
+    ) {
+      throw new RangeError(
+        `Webhook event "${event.event_type}" data.is_test must be a strict boolean.`,
+      );
+    }
+    if (this.expectedEnvironment !== undefined || requireStrictIsTest) {
+      if (rawData === null || typeof rawData.is_test !== "boolean") {
+        throw new RangeError(
+          `Webhook event "${event.event_type}" must include a strict boolean data.is_test field.`,
+        );
+      }
+      if (this.expectedEnvironment !== undefined) {
+        const expectedIsTest = this.expectedEnvironment === "sandbox";
+        if (rawData.is_test !== expectedIsTest) {
+          throw new RangeError(
+            `Webhook environment mismatch: store expects ${this.expectedEnvironment} (is_test=${String(expectedIsTest)}), event has is_test=${String(rawData.is_test)}.`,
+          );
+        }
+      }
+    }
   }
 
   private async withSqliteLock<T>(
@@ -746,16 +805,24 @@ export class SequelizePaymosWebhookStore {
     if (typeof verifiedEvent.event_type !== "string" || verifiedEvent.event_type.length === 0) {
       throw new TypeError("verifiedEvent.event_type must be a non-empty string.");
     }
+    if (
+      verifiedEvent.event_type.startsWith("invoice.") &&
+      !INVOICE_WEBHOOK_EVENT_SET.has(verifiedEvent.event_type)
+    ) {
+      throw new RangeError(
+        `Unknown invoice webhook event type "${verifiedEvent.event_type}".`,
+      );
+    }
+    this.assertEventEnvironment(
+      verifiedEvent,
+      verifiedEvent.event_type.startsWith("invoice.") ||
+        verifiedEvent.event_type.startsWith("payment_channel."),
+    );
     if (!verifiedEvent.event_type.startsWith("invoice.")) {
       return Object.freeze({
         action: "unhandled_event_type" as const,
         eventType: verifiedEvent.event_type,
       });
-    }
-    if (!INVOICE_WEBHOOK_EVENT_SET.has(verifiedEvent.event_type)) {
-      throw new RangeError(
-        `Unknown invoice webhook event type "${verifiedEvent.event_type}".`,
-      );
     }
     assertValidEventId(verifiedEvent.event_id);
 
@@ -793,7 +860,7 @@ export class SequelizePaymosWebhookStore {
                 paid_late_at: extracted.isPaidLate
                   ? new Date(verifiedEvent.occurred_at * 1000)
                   : null,
-                is_test: extracted.isTest ?? false,
+                is_test: extracted.isTest,
               },
               { transaction: spTx },
             ),
@@ -812,10 +879,19 @@ export class SequelizePaymosWebhookStore {
       }
 
       const previousStatus = existing.status;
+      const existingIsTest = Boolean(existing.is_test);
 
-      if (extracted.isTest !== undefined && extracted.isTest !== Boolean(existing.is_test)) {
+      if (extracted.isTest !== existingIsTest) {
         throw new RangeError(
-          `Webhook invoice environment mismatch: existing invoice is_test=${Boolean(existing.is_test)}, event is_test=${extracted.isTest}.`,
+          `Webhook invoice environment mismatch: existing invoice is_test=${String(existingIsTest)}, event is_test=${String(extracted.isTest)}.`,
+        );
+      }
+      if (
+        this.expectedEnvironment !== undefined &&
+        existingIsTest !== (this.expectedEnvironment === "sandbox")
+      ) {
+        throw new RangeError(
+          `Webhook invoice environment mismatch: store expects ${this.expectedEnvironment}, existing invoice is_test=${String(existingIsTest)}.`,
         );
       }
 
@@ -903,6 +979,13 @@ export class SequelizePaymosWebhookStore {
     ) => Promise<TResult>,
     options: { readonly ttlSeconds?: number | undefined } = {},
   ): Promise<ProcessVerifiedWebhookResult<TResult>> {
+    this.assertEventEnvironment(
+      verifiedEvent,
+      typeof verifiedEvent?.event_type === "string" &&
+        (verifiedEvent.event_type.startsWith("invoice.") ||
+          verifiedEvent.event_type.startsWith("payment_channel.")),
+    );
+
     const payloadSha256 =
       typeof rawBodyOrSha256 === "string" && SHA256_LOWER_HEX_RE.test(rawBodyOrSha256)
         ? rawBodyOrSha256
