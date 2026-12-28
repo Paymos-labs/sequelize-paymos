@@ -1,6 +1,6 @@
 {
   "name": "@paymos/sequelize",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Zero-dependency Sequelize 6 persistence, atomic webhook deduplication, monotonic invoice state tracking, canonical HMAC-SHA256 request signing, and fail-closed secret redaction for Paymos.",
   "type": "module",
   "license": "MIT",
